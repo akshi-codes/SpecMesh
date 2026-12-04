@@ -256,10 +256,9 @@ export function registerWorkspaceTests(test, withTempRoot) {
         const visible = (
           await send("GET", "/api/workspace/tasks", null, dev.cookie)
         ).json();
-        assert.equal(
-          visible.find((t) => t.id === own).metrics.total_tokens,
-          130,
-        );
+        const sharedView = visible.find((t) => t.id === own);
+        for (const field of ["metrics", "models", "costs", "imported", "coverage"])
+          assert.equal(Object.hasOwn(sharedView, field), false);
         assert.deepEqual(visible.find((t) => t.id === own).threadIds, []);
         assert.equal(
           (
@@ -272,6 +271,22 @@ export function registerWorkspaceTests(test, withTempRoot) {
           ).statusCode,
           403,
         );
+        const updateHandoff = (body, cookie) =>
+          send("PUT", "/api/workspace/tasks/" + own, body, cookie);
+        assert.equal((await updateHandoff({ assignee_id: "unknown" }, lead.cookie)).statusCode, 400);
+        const brief = "Run the import on a clean database and attach the result.";
+        assert.equal((await updateHandoff({ assignee_id: dev.user.id, brief }, lead.cookie)).statusCode, 200);
+        const assigned = (await send("GET", "/api/workspace/tasks", null, dev.cookie)).json().find((t) => t.id === own);
+        assert.equal(assigned.assignee, "developer");
+        assert.equal(assigned.brief, brief);
+        assert.equal((await updateHandoff({ assignee_id: lead.user.id }, dev.cookie)).statusCode, 403);
+        assert.equal((await updateHandoff({ team_id: "" }, dev.cookie)).statusCode, 403);
+        assert.equal((await updateHandoff({ status: "blocked", blocker: "Waiting for review", expectedUpdate: assigned.updated_at }, dev.cookie)).statusCode, 200);
+        assert.equal((await updateHandoff({ status: "completed", expectedUpdate: assigned.updated_at }, lead.cookie)).statusCode, 409);
+        assert.equal((await updateHandoff({ status: "completed", blocker: "" }, dev.cookie)).statusCode, 200);
+        const reviewed = (await send("GET", "/api/workspace/tasks", null, lead.cookie)).json().find((t) => t.id === own);
+        assert.equal(reviewed.status, "completed");
+        assert.deepEqual(reviewed.threadIds, ["fixture-thread"]);
         const shared = await create(
           {
             title: "Shared blocked work",
@@ -335,6 +350,9 @@ export function registerWorkspaceTests(test, withTempRoot) {
         assert.equal(imported.length, 1);
         assert.equal(imported[0].coverage, "partial");
         assert.equal(imported[0].metrics.total_tokens, 130);
+        const leadView = (await send("GET", "/api/workspace/tasks", null, lead.cookie))
+          .json().find((t) => t.id === imported[0].id);
+        assert.equal(Object.hasOwn(leadView, "metrics"), false);
         assert.equal(
           (
             await send(
@@ -372,8 +390,13 @@ export function registerWorkspaceTests(test, withTempRoot) {
           await send("GET", "/api/backup", null, lead.cookie)
         ).json();
         assert.equal(backup.version, 3);
+        // An older v3 row restores alongside tasks with assignment details.
+        const legacyTask = backup.tables.work_tasks.find((t) => t.id === privateDev);
+        delete legacyTask.brief;
+        delete legacyTask.assignee_id;
         const corruptBackup = structuredClone(backup);
-        corruptBackup.tables.task_metrics[0].snapshot = "{broken";
+        assert.deepEqual(backup.tables.task_metrics, []);
+        corruptBackup.tables.task_metrics.push({ task_id: imported[0].id, snapshot: "{broken" });
         assert.equal(
           (await send("POST", "/api/restore", corruptBackup, lead.cookie))
             .statusCode,
@@ -391,6 +414,8 @@ export function registerWorkspaceTests(test, withTempRoot) {
           lead.cookie,
         );
         assert.equal(restored.statusCode, 200, restored.body);
+        assert.equal(JSON.parse(getDb().prepare("SELECT snapshot FROM task_metrics WHERE task_id=?")
+          .get(imported[0].id).snapshot).metrics.total_tokens, 130);
         assert.equal(
           (await send("GET", "/api/workspace/tasks", null, lead.cookie))
             .statusCode,
@@ -402,12 +427,10 @@ export function registerWorkspaceTests(test, withTempRoot) {
         });
         assert.equal(login.statusCode, 200, login.body);
         const renewed = login.headers["set-cookie"].split(";")[0];
-        assert.equal(
-          (await send("GET", "/api/workspace/tasks", null, renewed))
-            .json()
-            .filter((t) => t.id === own).length,
-          1,
-        );
+        const restoredTask = (await send("GET", "/api/workspace/tasks", null, renewed))
+          .json().find((t) => t.id === own);
+        assert.equal(restoredTask.assignee_id, dev.user.id);
+        assert.equal(restoredTask.brief, brief);
         assert.equal(
           (await send("GET", "/api/workspace/teams", null, renewed)).json()[0]
             .members.length,

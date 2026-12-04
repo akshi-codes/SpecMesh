@@ -1,12 +1,9 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { allRows, oneRow, getDb } from "./db.js";
-import { member, hashToken, reject } from "./auth.js";
-import { listTasks, taskKinds, taskStatuses } from "./workspace.js";
-const userOf = (r) => {
-  if (!r.user) reject("Sign in first.", 401);
-  return r.user;
-};
+import { member, hashToken, reject, requireUser } from "./auth.js";
+import { listTasks } from "./workspace.js";
+import { taskKinds, taskStatuses, reworkOptions } from "../shared/task-options.js";
 const clean = (v, max = 160) => {
   if (typeof v !== "string" || !v.trim() || v.length > max)
     reject("Invalid text.");
@@ -72,7 +69,7 @@ export function validatePack(pack) {
     if (
       !taskKinds.includes(t.kind) ||
       !taskStatuses.includes(t.status) ||
-      !["unrecorded", "none", "minor", "substantial"].includes(t.rework)
+      !reworkOptions.includes(t.rework)
     )
       reject("Invalid outcome.");
     for (const k of ["blocker", "lesson", "link"])
@@ -111,20 +108,20 @@ export function validatePack(pack) {
 }
 export function registerTeamApi(app) {
   app.get("/api/workspace/teams", async (r) => {
-    const user = userOf(r);
+    const user = requireUser(r);
     return allRows(
       "SELECT t.*,m.role FROM teams t JOIN memberships m ON m.team_id=t.id WHERE m.user_id=?",
       [user.id],
     ).map((t) => ({
       ...t,
       members: allRows(
-        "SELECT u.id,u.name,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.team_id=? ORDER BY m.role,u.name",
+        "SELECT u.id,u.name,u.username,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.team_id=? ORDER BY m.role,u.name",
         [t.id],
       ),
     }));
   });
   app.post("/api/workspace/teams", async (r) => {
-    const user = userOf(r),
+    const user = requireUser(r),
       name = clean(r.body?.name, 80),
       id = randomUUID(),
       db = getDb();
@@ -148,7 +145,7 @@ export function registerTeamApi(app) {
     return { id };
   });
   app.post("/api/workspace/teams/:id/invite", async (r) => {
-    member(userOf(r), r.params.id, true);
+    member(requireUser(r), r.params.id, true);
     const token = randomBytes(24).toString("hex");
     getDb()
       .prepare("INSERT INTO invitations VALUES (?,?,?,0)")
@@ -160,7 +157,7 @@ export function registerTeamApi(app) {
     return { token, expiresInDays: 7 };
   });
   app.put("/api/workspace/teams/:id/members/:userId", async (r) => {
-    member(userOf(r), r.params.id, true);
+    member(requireUser(r), r.params.id, true);
     if (!["lead", "member"].includes(r.body?.role)) reject("Invalid role.");
     const target = oneRow(
       "SELECT role FROM memberships WHERE team_id=? AND user_id=?",
@@ -182,10 +179,10 @@ export function registerTeamApi(app) {
     return { ok: true };
   });
   app.get("/api/workspace/reviews", async (r) =>
-    allRows("SELECT * FROM review_notes WHERE user_id=?", [userOf(r).id]),
+    allRows("SELECT * FROM review_notes WHERE user_id=?", [requireUser(r).id]),
   );
   app.put("/api/workspace/reviews/:id", async (r) => {
-    const user = userOf(r);
+    const user = requireUser(r);
     if (!listTasks(user).some((t) => t.id === r.params.id))
       reject("Task not found.", 404);
     const note = typeof r.body?.note === "string" ? r.body.note : "";
@@ -198,7 +195,7 @@ export function registerTeamApi(app) {
     return { ok: true };
   });
   app.post("/api/workspace/export", async (r) => {
-    const user = userOf(r),
+    const user = requireUser(r),
       ids = r.body?.taskIds;
     if (!Array.isArray(ids) || !ids.length || ids.length > 100)
       reject("Select 1–100 tasks.");
@@ -228,7 +225,7 @@ export function registerTeamApi(app) {
     };
   });
   app.post("/api/workspace/import", async (r) => {
-    const user = userOf(r),
+    const user = requireUser(r),
       pack = validatePack(r.body?.pack),
       teamId = r.body.teamId ?? "";
     if (typeof teamId !== "string") reject("Invalid team.");
@@ -272,6 +269,8 @@ export function registerTeamApi(app) {
           isDeepStrictEqual(JSON.parse(old.snapshot || "null"), snapshot);
         // A repeated upload is not new work and must not reopen a completed review.
         if (unchanged) continue;
+        if (old && old.team_id !== teamId)
+          db.prepare("UPDATE work_tasks SET assignee_id='' WHERE id=?").run(id);
         db.prepare(
           `INSERT INTO work_tasks(id,title,kind,status,rework,blocker,lesson,link,created_at,updated_at,completed_at,owner_id,team_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,kind=excluded.kind,status=excluded.status,rework=excluded.rework,blocker=excluded.blocker,lesson=excluded.lesson,link=excluded.link,updated_at=excluded.updated_at,completed_at=excluded.completed_at,team_id=excluded.team_id`,
         ).run(

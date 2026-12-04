@@ -30,6 +30,8 @@ import {
   demoContract,
 } from "../packages/specmesh/src/demo.ts";
 import { startMock } from "../packages/specmesh/src/mock.ts";
+import { deliveryPlan } from "../packages/specmesh/src/planning.ts";
+import { storyHandoff } from "../packages/specmesh/src/handoff.ts";
 
 const opts: Record<string, string> = {},
   words: string[] = [];
@@ -183,6 +185,17 @@ async function main() {
   if (command === "graph") {
     const s = service.read();
     print(s.analysis);
+    return;
+  }
+  if (command === "plan") {
+    print(deliveryPlan(service.read()));
+    return;
+  }
+  if (command === "handoff") {
+    const state = service.read();
+    const m = manifest(state, sub);
+    const handoff = storyHandoff(service, state, m, deliveryPlan(state, [m]).stories[0]);
+    write(handoff.filename, handoff.markdown);
     return;
   }
   if (command === "dependency" && sub === "review") {
@@ -430,7 +443,7 @@ async function main() {
     return;
   }
   fail(
-    "Commands: init, import <path>, context, analyze --provider demo|codex, doctor, graph, dependency review, decision resolve, contracts generate|import|validate|approve|diff, workspace <story>, mock start <interface>, impact <interface>, verify, registry import|export, demo. Use --root <repository>.",
+    "Commands: init, import <path>, context, analyze --provider demo|codex, doctor, graph, plan, handoff <story>, dependency review, decision resolve, contracts generate|import|validate|approve|diff, workspace <story>, mock start <interface>, impact <interface>, verify, registry import|export, demo. Use --root <repository>.",
   );
 }
 main().catch((error) => {

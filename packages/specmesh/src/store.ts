@@ -75,14 +75,7 @@ export class FileStore {
       fail("Initialize this project first.", 404);
     return State.parse(JSON.parse(fs.readFileSync(this.file(), "utf8")));
   }
-  save(
-    value: ProjectState,
-    expected: number,
-    actor: string,
-    action: string,
-    target = "",
-    publication?: ContractRecord,
-  ): ProjectState {
+  lockRevision(expected: number): () => void {
     const lock = path.join(this.root, "state", "write.lock");
     let fd: number;
     try {
@@ -93,12 +86,34 @@ export class FileStore {
         409,
       );
     }
+    const release = () => {
+      fs.closeSync(fd);
+      fs.unlinkSync(lock);
+    };
+    try {
+      if (this.read().revision !== expected)
+        fail("Project changed. Reload before applying this operation.", 409);
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+  save(
+    value: ProjectState,
+    expected: number,
+    actor: string,
+    action: string,
+    target = "",
+    publication?: ContractRecord,
+    beforeCommit?: () => void,
+  ): ProjectState {
+    const release = this.lockRevision(expected);
     const temp = this.file() + "." + randomUUID() + ".tmp";
     let publishedFile: string | undefined;
     let committed = false;
     try {
-      if (this.read().revision !== expected)
-        fail("Project changed. Reload before applying this operation.", 409);
+      beforeCommit?.();
       const state = State.parse({
         ...value,
         revision: expected + 1,
@@ -135,8 +150,7 @@ export class FileStore {
         if (!committed && publishedFile && fs.existsSync(publishedFile))
           fs.unlinkSync(publishedFile);
       } finally {
-        fs.closeSync(fd);
-        fs.unlinkSync(lock);
+        release();
         if (fs.existsSync(temp)) fs.unlinkSync(temp);
       }
     }

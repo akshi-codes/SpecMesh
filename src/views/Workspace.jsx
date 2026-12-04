@@ -16,12 +16,9 @@ import {
   ArrowUpRight,
   ArrowRight,
   BookOpen,
-  Check,
   ChevronRight,
-  CircleHelp,
   ClipboardList,
   Columns2,
-  Download,
   Home,
   LogOut,
   Menu,
@@ -35,13 +32,15 @@ import {
   X,
   BarChart3,
   CheckCircle2,
-  AlertCircle,
 } from "lucide-react";
-import { api, formatCompact } from "../lib/api.js";
+import { api } from "../lib/api.js";
+import MemberUsage from "./MemberUsage.jsx";
 import { applyTheme } from "../lib/theme.js";
 import { useStoredState } from "../hooks/useStoredState.js";
 import { Button } from "../components/ui.jsx";
-import { Field, Sheet } from "../components/Interactions.jsx";
+import { Sheet } from "../components/Interactions.jsx";
+import { Blank, TaskRows } from "../components/WorkspaceTasks.jsx";
+import { statusLabel } from "../../shared/task-options.js";
 import {
   TaskEditor,
   PlaybookEditor,
@@ -68,57 +67,6 @@ const route = () => {
   const id = p.get("page") || (p.has("view") ? "usage" : "home");
   return navigation.some(([key]) => key === id) ? id : "home";
 };
-export const statusLabel = {
-  working: "In progress",
-  blocked: "Blocked",
-  completed: "Completed",
-  partial: "Partially completed",
-  abandoned: "Abandoned",
-};
-export function Status({ value }) {
-  return (
-    <span className={`work-status status-${value}`}>
-      {statusLabel[value] || value}
-    </span>
-  );
-}
-export function Blank({ title, children, action }) {
-  return (
-    <div className="work-empty">
-      <CircleHelp size={26} strokeWidth={1.4} />
-      <h3>{title}</h3>
-      <p>{children}</p>
-      {action}
-    </div>
-  );
-}
-export function TaskRows({ tasks, onOpen }) {
-  return (
-    <div className="work-list">
-      {tasks.map((t) => (
-        <button key={t.id} className="work-row" onClick={() => onOpen(t)}>
-          <span className="task-icon">
-            <ClipboardList size={18} />
-          </span>
-          <span className="min-w-0 flex-1">
-            <strong className="block truncate">{t.title}</strong>
-            <small className="text-mutedForeground">
-              {t.owner} · {t.kind} ·{" "}
-              {t.imported
-                ? "Imported snapshot"
-                : `${t.metrics.threads} linked threads`}
-            </small>
-          </span>
-          <Status value={t.status} />
-          <span className="hidden sm:block font-mono text-xs text-mutedForeground">
-            {formatCompact(t.metrics.total_tokens)} tokens
-          </span>
-          <ChevronRight size={16} />
-        </button>
-      ))}
-    </div>
-  );
-}
 export default function Workspace({ user, onLogout }) {
   const [page, setPage] = useState(route),
     [data, setData] = useState(null),
@@ -190,17 +138,22 @@ export default function Workspace({ user, onLogout }) {
   const scoped = (data?.tasks || []).filter(
     (t) =>
       scope === "all" ||
+      (scope === "assigned" && t.assignee_id === user.id) ||
       (scope === "mine" ? t.owner_id === user.id : t.team_id === scope),
   );
   const canEdit = (t) =>
     t.owner_id === user.id ||
+    t.assignee_id === user.id ||
     data?.teams.some((team) => team.id === t.team_id && team.role === "lead");
   const open = (t) => setEditor(t);
+  const newTask = () => setEditor({ team_id: data.teams.find((t) => t.id === scope)?.id || "" });
+  const matching = scoped.filter((t) =>
+    (filter === "all" || t.status === filter) &&
+    `${t.title} ${t.owner} ${t.assignee || ""} ${t.blocker} ${t.lesson}`.toLowerCase().includes(search.trim().toLowerCase()),
+  );
   const links = (
     <nav aria-label="Workspace navigation">
-      {navigation
-        .filter(([id]) => id !== "usage" || user.collector)
-        .map(([id, label, Icon]) => (
+      {navigation.map(([id, label, Icon]) => (
           <button
             key={id}
             aria-current={page === id ? "page" : undefined}
@@ -214,6 +167,7 @@ export default function Workspace({ user, onLogout }) {
     </nav>
   );
   const title = navigation.find(([id]) => id === page)?.[1] || "Home";
+  const memberUsage = page === "usage" && !user.collector;
   return (
     <MotionConfig reducedMotion="user">
       <div className="companion-shell">
@@ -293,30 +247,23 @@ export default function Workspace({ user, onLogout }) {
               </Blank>
             ) : (
               <>
-                {page !== "usage" && page !== "specmesh" && (
+                {(memberUsage || (page !== "usage" && page !== "specmesh")) && (
                   <div className="workspace-page-heading">
                     <div>
-                      <p className="workspace-eyebrow">
-                        {page === "home"
-                          ? "MAKE THE NEXT SESSION COUNT"
-                          : page === "team"
-                            ? "A SHARED VIEW OF THE WORK"
-                            : page === "review"
-                              ? "TAKE STOCK, THEN MOVE FORWARD"
-                              : "CODEX COMPANION"}
-                      </p>
                       <h1>
                         {page === "home"
-                          ? "Good work starts with context."
+                          ? "Workspace overview"
                           : title}
                       </h1>
                       <p className="workspace-description">
-                        {page === "home"
+                        {memberUsage
+                          ? "Track Codex usage privately on this laptop."
+                          : page === "home"
                           ? "Bring your sessions together. See what’s moving, what’s blocked, and what the team can learn."
                           : page === "tasks"
-                            ? "One place for the goal, the sessions, and the result."
+                            ? "Find your assignments, update progress, and flag blockers."
                             : page === "team"
-                              ? "Track the work your teammates choose to share."
+                              ? "Assign work and review progress with your teammates."
                               : page === "compare"
                                 ? "Compare the approach and the outcome, with usage as supporting evidence."
                                 : page === "playbooks"
@@ -327,7 +274,7 @@ export default function Workspace({ user, onLogout }) {
                       </p>
                     </div>
                     {["home", "tasks"].includes(page) && (
-                      <Button onClick={() => setEditor({})}>
+                      <Button onClick={newTask}>
                         <Plus size={16} />
                         New task
                       </Button>
@@ -345,7 +292,8 @@ export default function Workspace({ user, onLogout }) {
                         className="bg-transparent outline-none"
                       >
                         <option value="all">All accessible work</option>
-                        <option value="mine">My tasks</option>
+                        <option value="assigned">Assigned to me</option>
+                        <option value="mine">Created by me</option>
                         {data.teams.map((t) => (
                           <option key={t.id} value={t.id}>
                             {t.name}
@@ -354,10 +302,7 @@ export default function Workspace({ user, onLogout }) {
                       </select>
                     </label>
                     <span className="text-xs text-mutedForeground">
-                      {scoped.length} tasks ·{" "}
-                      {scope === "mine"
-                        ? "Private and shared"
-                        : "Shared tasks plus your private work"}
+                      {scoped.length} {scoped.length === 1 ? "task" : "tasks"}
                     </span>
                   </div>
                 )}
@@ -423,7 +368,7 @@ export default function Workspace({ user, onLogout }) {
                             <Blank
                               title="Give your work a home"
                               action={
-                                <Button size="sm" onClick={() => setEditor({})}>
+                                <Button size="sm" onClick={newTask}>
                                   Create your first task
                                 </Button>
                               }
@@ -518,7 +463,7 @@ export default function Workspace({ user, onLogout }) {
                           <Search size={16} />
                           <input
                             aria-label="Search tasks"
-                            placeholder="Search task, owner, or lesson…"
+                            placeholder="Search tasks, people, or blockers…"
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                           />
@@ -537,17 +482,16 @@ export default function Workspace({ user, onLogout }) {
                           ))}
                         </select>
                       </div>
-                      <TaskRows
-                        tasks={scoped.filter(
-                          (t) =>
-                            (filter === "all" || t.status === filter) &&
-                            `${t.title} ${t.owner} ${t.lesson}`
-                              .toLowerCase()
-                              .includes(search.toLowerCase()),
-                        )}
-                        onOpen={open}
-                      />
-                      {!scoped.length && (
+                      <TaskRows tasks={matching} onOpen={open} />
+                      {!matching.length && scoped.length > 0 && (
+                        <Blank title="No matching tasks" action={<Button variant="secondary" onClick={() => { setSearch(""); setFilter("all"); }}>Clear filters</Button>}>
+                          Try a different search or outcome.
+                        </Blank>
+                      )}
+                      {!scoped.length && scope === "assigned" && (
+                        <Blank title="No tasks assigned to you">Your assignments appear here when a task creator or team lead selects you.</Blank>
+                      )}
+                      {!scoped.length && scope !== "assigned" && (
                         <Blank title="Your task history starts here">
                           Create a task or import a review pack from your local
                           installation.
@@ -557,6 +501,8 @@ export default function Workspace({ user, onLogout }) {
                   )}
                   {page === "team" && (
                     <TeamPanel
+                      onOpen={open}
+                      onCreate={(teamId) => setEditor({ team_id: teamId })}
                       teams={data.teams}
                       tasks={data.tasks}
                       user={user}
@@ -642,10 +588,7 @@ export default function Workspace({ user, onLogout }) {
                         <Usage />
                       </Suspense>
                     ) : (
-                      <Blank title="Your sessions stay on your computer">
-                        Use Review packs to contribute selected metrics and task
-                        outcomes.
-                      </Blank>
+                      <MemberUsage />
                     ))}
                 </motion.div>
               </>

@@ -8,7 +8,6 @@ import {
   Download,
   FileText,
   ShieldCheck,
-  AlertTriangle,
   ChevronRight,
   RefreshCw,
 } from "lucide-react";
@@ -16,6 +15,8 @@ import { api } from "../lib/api.js";
 import { Button } from "../components/ui.jsx";
 import { Field, Sheet } from "../components/Interactions.jsx";
 import { useStoredState } from "../hooks/useStoredState.js";
+import ParallelWork from "./ParallelWork.jsx";
+import { StoryExecution, StoryHandoff } from "./StoryExecution.jsx";
 
 const download = (name, value) => {
   const url = URL.createObjectURL(
@@ -31,6 +32,7 @@ const Status = ({ children, good = false }) => (
   <span className={`mesh-status ${good ? "mesh-good" : ""}`}>{children}</span>
 );
 const tabs = [
+  "Parallel work",
   "Stories",
   "Dependencies",
   "Contracts",
@@ -42,18 +44,22 @@ export default function SpecMesh({ user, teams }) {
   const [key, setKey] = useStoredState(`specmesh-project:${user.id}`, "");
   const [projects, setProjects] = useState([]),
     [state, setState] = useState(null),
-    [tab, setTab] = useState("Stories"),
+    [tab, setTab] = useState("Parallel work"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(""),
     [create, setCreate] = useState(false),
     [draft, setDraft] = useState(false),
     [selected, setSelected] = useState(null),
+    [focusTarget, setFocusTarget] = useState(null),
+    [editorSerial, setEditorSerial] = useState(0),
     [report, setReport] = useState(null);
   const base = "/api/workspace/specmesh",
     url = base + "/" + key;
   const activeKey = useRef(key), busyRef = useRef(false), request = useRef(0), listRequest = useRef(0);
   activeKey.current = key;
+  const editing = useRef(false);
+  editing.current = Boolean(selected || draft);
   async function list() {
     const serial = ++listRequest.current;
     const value = await api(base);
@@ -73,8 +79,8 @@ export default function SpecMesh({ user, teams }) {
     const serial = ++request.current;
     try {
       const value = await api(base + "/" + projectKey);
-      if (activeKey.current === projectKey && serial === request.current) {
-        setState((old) => old?.revision === value.revision ? old : value);
+      if (activeKey.current === projectKey && serial === request.current && !(background && editing.current)) {
+        setState((old) => old?.revision === value.revision && old.executionRevision === value.executionRevision ? old : value);
         if (!background) setError("");
       }
     } catch (e) {
@@ -88,11 +94,13 @@ export default function SpecMesh({ user, teams }) {
     setSelected(null);
     setReport(null);
     setDraft(false);
+    setFocusTarget(null);
+    setTab("Parallel work");
     setError("");
     setNotice("");
     void refresh(key, true);
     const timer = setInterval(() => {
-      if (!document.hidden && !busyRef.current) void refresh(key, true);
+      if (!document.hidden && !busyRef.current && !editing.current) void refresh(key, true);
     }, 15000);
     return () => {
       ++request.current;
@@ -103,6 +111,15 @@ export default function SpecMesh({ user, teams }) {
   const lead = state?.project.teamId
     ? teams.some((t) => t.id === state.project.teamId && t.role === "lead")
     : state?.project.ownerId === user.id;
+  const members = teams.find((team) => team.id === state?.project.teamId)?.members || [user];
+  useEffect(() => {
+    if (!focusTarget) return;
+    const target = document.getElementById("mesh-" + focusTarget.section + "-" + focusTarget.id);
+    if (target) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    }
+  }, [tab, focusTarget]);
   async function run(fn, message) {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -124,8 +141,8 @@ export default function SpecMesh({ user, teams }) {
       setBusy(false);
     }
   }
-  async function change(path, body, method = "POST") {
-    const value = await api(url + path, { method, body: JSON.stringify(body) });
+  async function change(path, body, method = "POST", revision = state.revision) {
+    const value = await api(url + path, { method, headers: { "If-Match": '"' + revision + '"' }, body: JSON.stringify(body) });
     if (activeKey.current === key) setState(value);
     return value;
   }
@@ -147,20 +164,46 @@ export default function SpecMesh({ user, teams }) {
   function openDetail(kind, value) {
     setError("");
     setNotice("");
-    setSelected({ kind, value });
+    setSelected({ kind, value, revision: state.revision });
   }
   const selectContract = (c) => openDetail("contract", c);
+  function openPlanLink(link) {
+    if (link.section === "analysis") {
+      setTab("Exchange");
+    } else if (link.section === "contract") {
+      setTab("Contracts");
+      const matches = state.contracts.filter((c) => c.id === link.id);
+      const contract = link.version ? matches.find((c) => c.version === link.version)
+        : matches.findLast((c) => c.status === "VALIDATED" || c.status === "DRAFT") || matches.at(-1);
+      if (contract) selectContract(contract);
+      else if (lead) setDraft({
+        id: link.id,
+        provider: state.analysis?.dependencies.find((d) => d.interfaceId === link.id && d.review !== "REJECTED")?.provider,
+      });
+      else setNotice("A project owner or team lead can propose the first contract for " + link.id + ".");
+    } else {
+      setTab(link.section === "decision" ? "Decisions" : "Dependencies");
+      setFocusTarget(link);
+    }
+  }
   const selectedStory = selected?.kind === "story" && state?.stories.find((s) => s.id === selected.value.id);
   const selectedContract = selected?.kind === "contract" && state?.contracts.find((c) => c.id === selected.value.id && c.version === selected.value.version);
-  const feedback = <>{error && <div role="alert" className="work-error">{error}</div>}{notice && <p role="status" className="mesh-notice">{notice}</p>}</>;
+  const feedback = <>{error && <div role="alert" className="work-error">{error}
+    {selected && <Button size="sm" variant="secondary" disabled={busy} onClick={() => run(async () => {
+      const project = await api(url);
+      if (activeKey.current !== key) return;
+      setState(project);
+      setSelected((old) => old && { ...old, revision: project.revision });
+      setEditorSerial((n) => n + 1);
+    })}>Reload latest and discard draft</Button>}
+    </div>}{notice && <p role="status" className="mesh-notice">{notice}</p>}</>;
   return (
     <div className="mesh-workspace">
       <div className="mesh-header">
         <div>
-          <p className="workspace-eyebrow">SPECIFICATION COORDINATION</p>
           <h1>SpecMesh</h1>
           <p className="workspace-description">
-            Agree on the interface. Keep parallel work connected.
+            Coordinate stories, dependencies and API contracts.
           </p>
         </div>
         <Button disabled={busy} onClick={() => { setError(""); setNotice(""); setCreate(true); }}>
@@ -230,7 +273,7 @@ export default function SpecMesh({ user, teams }) {
         </div>
       ) : (
         <>
-          <div className="mesh-metrics">
+          {tab !== "Parallel work" && <div className="mesh-metrics">
             <span>
               <strong>{state.stories.length}</strong> stories
             </span>
@@ -253,7 +296,7 @@ export default function SpecMesh({ user, teams }) {
               </strong>{" "}
               contract-ready
             </span>
-          </div>
+          </div>}
           <nav aria-label="SpecMesh sections" className="mesh-tabs">
             {tabs.map((t) => (
               <button
@@ -265,6 +308,9 @@ export default function SpecMesh({ user, teams }) {
               </button>
             ))}
           </nav>
+          {tab === "Parallel work" && <ParallelWork state={state} user={user} members={members} lead={lead}
+            onStory={(id) => openDetail("story", state.stories.find((s) => s.id === id))}
+            onImport={() => setTab("Stories")} onLink={openPlanLink} />}
           {tab === "Stories" && (
             <>
               <div className="mesh-section-heading">
@@ -489,13 +535,15 @@ export default function SpecMesh({ user, teams }) {
                   decision={q}
                   lead={lead}
                   busy={busy}
-                  onResolve={(status, resolution) =>
+                  revision={state.revision}
+                  onResolve={(status, resolution, revision) =>
                     run(
                       () =>
                         change(
                           "/decisions/" + encodeURIComponent(q.id),
                           { status, resolution },
                           "PUT",
+                          revision,
                         ),
                       "Decision recorded.",
                     )
@@ -605,7 +653,7 @@ export default function SpecMesh({ user, teams }) {
               busy={busy}
               run={run}
               url={url}
-              onProposal={(b) => change("/proposals", b)}
+              onProposal={(b, revision) => change("/proposals", b, "POST", revision)}
             />
           )}
         </>
@@ -632,7 +680,7 @@ export default function SpecMesh({ user, teams }) {
                 });
                 await list();
                 setKey(p.key);
-                setTab("Stories");
+                setTab("Parallel work");
                 setCreate(false);
               }, "Project created.");
             }}
@@ -684,8 +732,9 @@ export default function SpecMesh({ user, teams }) {
             }}
           >
             <Field label="Canonical interface ID">
-              <input
+                <input
                 name="id"
+                defaultValue={draft.id || ""}
                 required
                 pattern="[A-Za-z0-9][A-Za-z0-9_.-]*"
                 placeholder="BankAccountAPI"
@@ -700,7 +749,7 @@ export default function SpecMesh({ user, teams }) {
               />
             </Field>
             <Field label="Provider story">
-              <select name="provider" required>
+              <select name="provider" required defaultValue={draft.provider}>
                 {state?.stories.map((s) => (
                   <option key={s.id}>{s.id}</option>
                 ))}
@@ -724,26 +773,35 @@ export default function SpecMesh({ user, teams }) {
       )}
       {selectedStory && (
         <StoryDetail
+          key={selectedStory.id + ":" + editorSerial}
           story={selectedStory}
+          members={members}
           feedback={feedback}
           lead={lead}
           busy={busy}
-          onClose={() => setSelected(null)}
+          onClose={() => { setSelected(null); void refresh(key, false).catch(() => {}); }}
           onSave={(b) =>
-            run(
-              () =>
-                change(
+            run(async () => {
+                const value = await change(
                   "/stories/" + encodeURIComponent(selected.value.id),
                   b,
                   "PUT",
-                ),
-              "Assignment updated.",
-            )
+                  selected.revision,
+                );
+                setSelected((old) => old && { ...old, revision: value.revision });
+                return value;
+              }, "Assignment updated.")
           }
-        />
+        >
+          <StoryExecution
+            story={selectedStory} state={state} user={user} members={members} lead={lead} busy={busy} change={change} run={run} />
+          <StoryHandoff key={key + ":" + selectedStory.id + ":" + state.revision + ":" + state.executionRevision}
+            storyId={selectedStory.id} url={url} busy={busy} run={run} download={download} />
+        </StoryDetail>
       )}
       {selectedContract && (
         <ContractDetail
+          key={selectedContract.id + ":" + selectedContract.version + ":" + editorSerial}
           contract={selectedContract}
           feedback={feedback}
           state={state}
@@ -760,7 +818,7 @@ export default function SpecMesh({ user, teams }) {
                     selected.value.version +
                     "/" +
                     action,
-                  b,
+                  b, "POST", selected.revision,
                 ),
               "Contract review recorded.",
             )
@@ -771,14 +829,18 @@ export default function SpecMesh({ user, teams }) {
   );
 }
 
-function StoryDetail({ story, lead, busy, onClose, onSave, feedback }) {
+function StoryDetail({ story, members, lead, busy, onClose, onSave, feedback, children }) {
   return (
     <Sheet title={story.id + " · " + story.title} onClose={onClose}>
       {feedback}
-      <p className="mesh-help">
-        Source: {story.source}:{story.line}
-      </p>
-      <pre className="mesh-code">{story.description}</pre>
+      {children}
+      <details className="delivery-section">
+        <summary>Requirements and source</summary>
+        <p>{story.source}:{story.line}</p>
+        <pre className="mesh-code">{story.description}</pre>
+        {story.acceptance?.length > 0 && <><strong>Acceptance criteria</strong>
+          <ul className="parallel-actions">{story.acceptance.map((line, index) => <li key={index}>{line}</li>)}</ul></>}
+      </details>
       <form
         className="grid gap-4 mt-6"
         onSubmit={(e) => {
@@ -790,13 +852,17 @@ function StoryDetail({ story, lead, busy, onClose, onSave, feedback }) {
           });
         }}
       >
-        <Field label="Assigned developer (recorded name)">
-          <input
+        <Field label="Assigned developer">
+          <select
             name="assignee"
             defaultValue={story.assignee}
             disabled={!lead}
-            maxLength={120}
-          />
+          >
+            <option value="">Unassigned</option>
+            {story.assignee && !members.some((m) => m.username === story.assignee) &&
+              <option value={story.assignee}>{story.assignee} (recorded)</option>}
+            {members.filter((m) => m.username).map((m) => <option key={m.id} value={m.username}>{m.name} · {m.username}</option>)}
+          </select>
         </Field>
         <Field label="Related service">
           <input
@@ -811,9 +877,12 @@ function StoryDetail({ story, lead, busy, onClose, onSave, feedback }) {
     </Sheet>
   );
 }
-function DecisionCard({ decision: q, lead, busy, onResolve }) {
+function DecisionCard({ decision: q, lead, busy, onResolve, revision }) {
+  const editingAt = useRef(null);
+  const formRef = useRef(null);
+  const [edited, setEdited] = useState(false);
   return (
-    <article className="mesh-decision">
+    <article className="mesh-decision" id={"mesh-decision-" + q.id} tabIndex={-1}>
       <div className="flex flex-wrap gap-2">
         <Status>{q.id}</Status>
         <Status good={q.status !== "OPEN"}>{q.status}</Status>
@@ -833,11 +902,13 @@ function DecisionCard({ decision: q, lead, busy, onResolve }) {
       ))}
       {q.status === "OPEN" && lead ? (
         <form
+          ref={formRef}
           className="grid gap-3"
+          onChange={() => { editingAt.current ??= revision; setEdited(true); }}
           onSubmit={(e) => {
             e.preventDefault();
             const f = new FormData(e.currentTarget);
-            void onResolve(f.get("status"), f.get("resolution"));
+            void onResolve(f.get("status"), f.get("resolution"), editingAt.current ?? revision);
           }}
         >
           <Field label="Decision and rationale">
@@ -849,7 +920,13 @@ function DecisionCard({ decision: q, lead, busy, onResolve }) {
               <option value="WAIVED">Explicitly waived</option>
             </select>
           </Field>
-          <Button disabled={busy}>Record decision</Button>
+          {edited && revision !== editingAt.current && <p role="status" className="work-error">
+            The project changed while you were editing.
+            <Button type="button" variant="secondary" size="sm" onClick={() => {
+              formRef.current.reset(); editingAt.current = null; setEdited(false);
+            }}>Discard draft and review latest</Button>
+          </p>}
+          <Button disabled={busy || (edited && revision !== editingAt.current)}>Record decision</Button>
         </form>
       ) : (
         <p>{q.resolution || "Awaiting a project owner or team lead."}</p>
@@ -996,6 +1073,7 @@ function ContractDetail({ contract: c, state, lead, busy, onClose, onAction, fee
 function Exchange({ state, lead, busy, run, url, onProposal }) {
   const [pack, setPack] = useState(null),
     [confirmed, setConfirmed] = useState(false);
+  const packRevision = useRef(null);
   return (
     <div className="mesh-exchange">
       <section>
@@ -1050,6 +1128,7 @@ function Exchange({ state, lead, busy, run, url, onProposal }) {
                 e.target.value = "";
                 setPack(null);
                 setConfirmed(false);
+                packRevision.current = state.revision;
                 if (f)
                   void run(async () => {
                     if (f.size > 2_000_000)
@@ -1074,7 +1153,7 @@ function Exchange({ state, lead, busy, run, url, onProposal }) {
                   disabled={busy || !confirmed}
                   onClick={() =>
                     run(async () => {
-                      await onProposal(pack);
+                      await onProposal(pack, packRevision.current);
                       setPack(null);
                       setConfirmed(false);
                     }, "Proposal imported for human review.")
@@ -1277,7 +1356,7 @@ function DependencyMap({ state, lead, busy, onReview }) {
               "interface:" + d.interfaceId === selected,
           )
           .map((d) => (
-            <article key={d.id}>
+            <article key={d.id} id={"mesh-dependency-" + d.id} tabIndex={-1}>
               <div className="flex flex-wrap gap-2">
                 <Status>{d.type}</Status>
                 <Status good={d.review === "CONFIRMED"}>{d.review}</Status>

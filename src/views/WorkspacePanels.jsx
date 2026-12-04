@@ -1,30 +1,20 @@
 import { useEffect, useState } from "react";
 import {
-  ArrowRight,
   Check,
   Copy,
   Download,
   Plus,
   Upload,
-  Users,
 } from "lucide-react";
 import { api, formatCompact } from "../lib/api.js";
 import { Button } from "../components/ui.jsx";
 import { Sheet, Field } from "../components/Interactions.jsx";
-import { Blank, Status, statusLabel } from "./Workspace.jsx";
-const kinds = [
-  "feature",
-  "debugging",
-  "tests",
-  "review",
-  "refactoring",
-  "learning",
-  "other",
-];
-function TeamSelect({ teams, initial = "", disabled = false }) {
+import { Blank, Status, TaskRows } from "../components/WorkspaceTasks.jsx";
+import { statusLabel, taskKinds, reworkOptions } from "../../shared/task-options.js";
+function TeamSelect({ teams, initial = "", disabled = false, onChange }) {
   return (
     <Field label="Visibility">
-      <select name="team_id" defaultValue={initial} disabled={disabled}>
+      <select name="team_id" defaultValue={initial} disabled={disabled} onChange={onChange}>
         <option value="">Private to me</option>
         {teams.map((t) => (
           <option key={t.id} value={t.id}>
@@ -43,6 +33,9 @@ function ErrorText({ error }) {
   ) : null;
 }
 export function TaskEditor({ task, user, teams, editable, onClose, onSave }) {
+  const [teamId, setTeamId] = useState(task.team_id || "");
+  const [assignee, setAssignee] = useState(task.assignee_id || "");
+  const team = teams.find((entry) => entry.id === teamId);
   const [threads, setThreads] = useState([]),
     [selected, setSelected] = useState(task.threadIds || []),
     [search, setSearch] = useState(""),
@@ -61,10 +54,12 @@ export function TaskEditor({ task, user, teams, editable, onClose, onSave }) {
   }, [user.collector, own, task.imported]);
   return (
     <Sheet
-      title={task.id ? task.title : "A new piece of work"}
+      title={task.id ? task.title : "New task"}
       onClose={onClose}
     >
-      {task.metrics && (
+      {(task.imported || task.metrics?.threads > 0) && (
+        <details>
+          <summary className="cursor-pointer text-sm font-medium">Usage evidence</summary>
         <div className="metric-strip">
           <div>
             <small>Tokens</small>
@@ -83,12 +78,11 @@ export function TaskEditor({ task, user, teams, editable, onClose, onSave }) {
             </p>
           </div>
         </div>
+          <p className="text-xs text-mutedForeground">
+            Tool-failure coverage: {task.coverage || "unavailable"}.
+          </p>
+        </details>
       )}
-      <p className="text-xs text-mutedForeground">
-        Tool-failure coverage: {task.coverage || "unavailable"}. Missing
-        observations do not mean there were no failures. Outcomes are recorded
-        by people.
-      </p>
       <form
         className="space-y-5"
         onSubmit={async (e) => {
@@ -98,6 +92,7 @@ export function TaskEditor({ task, user, teams, editable, onClose, onSave }) {
           const b = Object.fromEntries(new FormData(e.currentTarget));
           if (own && !task.imported && user.collector) b.threadIds = selected;
           if (!own) b.team_id = task.team_id;
+          if (task.id) b.expectedUpdate = task.updated_at;
           try {
             await onSave(b);
           } catch (e) {
@@ -117,10 +112,14 @@ export function TaskEditor({ task, user, teams, editable, onClose, onSave }) {
               placeholder="What are you trying to accomplish?"
             />
           </Field>
+          <Field label="Task brief">
+            <textarea name="brief" rows={3} maxLength={4000} defaultValue={task.brief || ""}
+              placeholder="What needs to happen, and how will we know it’s done?" />
+          </Field>
           <div className="grid sm:grid-cols-2 gap-4">
             <Field label="Type of work">
               <select name="kind" defaultValue={task.kind || "feature"}>
-                {kinds.map((k) => (
+                {taskKinds.map((k) => (
                   <option key={k}>{k}</option>
                 ))}
               </select>
@@ -138,13 +137,26 @@ export function TaskEditor({ task, user, teams, editable, onClose, onSave }) {
           <div className="grid sm:grid-cols-2 gap-4">
             <Field label="Rework required">
               <select name="rework" defaultValue={task.rework || "unrecorded"}>
-                {["unrecorded", "none", "minor", "substantial"].map((k) => (
+                {reworkOptions.map((k) => (
                   <option key={k}>{k}</option>
                 ))}
               </select>
             </Field>
-            <TeamSelect teams={teams} initial={task.team_id} disabled={!own} />
+            <TeamSelect teams={teams} initial={task.team_id} disabled={!own} onChange={(e) => {
+              setTeamId(e.target.value);
+              setAssignee("");
+            }} />
           </div>
+          {team && (
+            <Field label="Assigned to">
+              <select name="assignee_id" value={assignee}
+                disabled={!own && team.role !== "lead"}
+                onChange={(e) => setAssignee(e.target.value)}>
+                <option value="">Unassigned</option>
+                {team.members.map((m) => <option key={m.id} value={m.id}>{m.name}{m.id === user.id ? " (you)" : ""}</option>)}
+              </select>
+            </Field>
+          )}
           <Field label="What is blocking progress?">
             <textarea
               name="blocker"
@@ -223,8 +235,7 @@ export function TaskEditor({ task, user, teams, editable, onClose, onSave }) {
                 )}
               </div>
               <p className="text-xs text-mutedForeground mt-2">
-                A session belongs to one task to avoid counting it twice. Shared
-                tasks expose aggregate metrics, not raw session content.
+                A session belongs to one task. Only you can see its usage here.
               </p>
             </section>
           )}
@@ -236,7 +247,7 @@ export function TaskEditor({ task, user, teams, editable, onClose, onSave }) {
           </Button>
         ) : (
           <p className="text-sm text-mutedForeground">
-            The task owner or a team lead can update this work.
+            The creator, assignee, or a team lead can update this task.
           </p>
         )}
       </form>
@@ -349,14 +360,14 @@ export function Comparison({ tasks, onOpen }) {
     ["Type", (t) => t.kind],
     ["Outcome", (t) => statusLabel[t.status]],
     ["Rework", (t) => t.rework],
-    ["Tokens", (t) => formatCompact(t.metrics.total_tokens)],
-    ["Events", (t) => t.metrics.turns],
-    ["Models", (t) => t.models.join(", ") || "Unrecorded"],
-    ["Failure coverage", (t) => t.coverage],
+    ["Tokens", (t) => t.metrics ? formatCompact(t.metrics.total_tokens) : "Private"],
+    ["Events", (t) => t.metrics?.turns ?? "Private"],
+    ["Models", (t) => t.models ? t.models.join(", ") || "Unrecorded" : "Private"],
+    ["Failure coverage", (t) => t.coverage ?? "Private"],
     [
       "Observed failures",
       (t) =>
-        t.coverage === "unavailable" ? "Unavailable" : t.metrics.error_events,
+        t.metrics ? (t.coverage === "unavailable" ? "Unavailable" : t.metrics.error_events) : "Private",
     ],
     ["Lesson", (t) => t.lesson || "Not recorded"],
   ];
@@ -426,7 +437,7 @@ export function Comparison({ tasks, onOpen }) {
     </>
   );
 }
-export function TeamPanel({ teams, tasks, user, mutate, notify }) {
+export function TeamPanel({ teams, tasks, user, mutate, notify, onOpen, onCreate }) {
   const [selected, setSelected] = useState(""),
     [invite, setInvite] = useState(""),
     [error, setError] = useState(""),
@@ -549,16 +560,14 @@ export function TeamPanel({ teams, tasks, user, mutate, notify }) {
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() =>
-                    navigator.clipboard
-                      .writeText(invite)
-                      .then(() => notify("Invitation copied."))
-                      .catch(() =>
-                        setError(
-                          "Select and copy the invitation code manually.",
-                        ),
-                      )
-                  }
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(invite);
+                      notify("Invitation copied.");
+                    } catch {
+                      setError("Select and copy the invitation code manually.");
+                    }
+                  }}
                 >
                   <Copy size={14} />
                   Copy
@@ -566,6 +575,15 @@ export function TeamPanel({ teams, tasks, user, mutate, notify }) {
               </div>
             </div>
           )}
+          <section className="my-6" aria-label="Team tasks">
+            <div className="work-section-heading">
+              <h2>Team tasks</h2>
+              <Button size="sm" variant="secondary" onClick={() => onCreate(team.id)}><Plus size={15} /> New team task</Button>
+            </div>
+            {teamTasks.length ? <TaskRows tasks={teamTasks} onOpen={onOpen} /> : (
+              <p className="text-sm text-mutedForeground py-4">Create the first team task and choose who will work on it.</p>
+            )}
+          </section>
           <div className="work-metrics">
             {[
               ["Shared tasks", teamTasks.length],
@@ -577,12 +595,6 @@ export function TeamPanel({ teams, tasks, user, mutate, notify }) {
                 "Completed",
                 teamTasks.filter((t) => t.status === "completed").length,
               ],
-              [
-                "Shared token usage",
-                formatCompact(
-                  teamTasks.reduce((n, t) => n + t.metrics.total_tokens, 0),
-                ),
-              ],
             ].map(([label, n]) => (
               <div key={label}>
                 <span>{label}</span>
@@ -590,26 +602,20 @@ export function TeamPanel({ teams, tasks, user, mutate, notify }) {
               </div>
             ))}
           </div>
-          <p className="work-hint">
-            Only explicitly shared tasks are included. Imported usage is a
-            snapshot; this is not a complete picture of anyone’s activity or
-            productivity.
-          </p>
           <div className="overflow-x-auto">
             <table className="comparison-table">
               <thead>
                 <tr>
                   <th>Team member</th>
                   <th>Role</th>
-                  <th>Shared tasks</th>
+                  <th>Assigned</th>
                   <th>Blocked</th>
                   <th>Completed</th>
-                  <th>Shared tokens</th>
                 </tr>
               </thead>
               <tbody>
                 {team.members.map((m) => {
-                  const own = teamTasks.filter((t) => t.owner_id === m.id);
+                  const assigned = teamTasks.filter((t) => t.assignee_id === m.id);
                   return (
                     <tr key={m.id}>
                       <th>
@@ -639,17 +645,12 @@ export function TeamPanel({ teams, tasks, user, mutate, notify }) {
                           m.role
                         )}
                       </td>
-                      <td>{own.length}</td>
+                      <td>{assigned.length}</td>
                       <td>
-                        {own.filter((t) => t.status === "blocked").length}
+                        {assigned.filter((t) => t.status === "blocked").length}
                       </td>
                       <td>
-                        {own.filter((t) => t.status === "completed").length}
-                      </td>
-                      <td>
-                        {formatCompact(
-                          own.reduce((n, t) => n + t.metrics.total_tokens, 0),
-                        )}
+                        {assigned.filter((t) => t.status === "completed").length}
                       </td>
                     </tr>
                   );

@@ -8,9 +8,6 @@ import {
   allRows,
   closeDbForTests,
   getDb,
-  insertTurn,
-  upsertProject,
-  upsertThread,
 } from "../server/db.js";
 import { runHistoricalIngest } from "../server/importer.js";
 import { registerApi } from "../server/api.js";

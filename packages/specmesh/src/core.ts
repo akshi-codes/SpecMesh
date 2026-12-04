@@ -144,24 +144,39 @@ export function impact(s: ProjectState, interfaceId: string) {
   };
 }
 export function cycles(s: ProjectState) {
-  const edges =
-      s.analysis?.dependencies.filter((d) => d.review !== "REJECTED") || [],
-    result: string[][] = [],
-    seen = new Set<string>(),
-    active: string[] = [];
-  function visit(n: string) {
-    const at = active.indexOf(n);
-    if (at >= 0) {
-      result.push([...active.slice(at), n]);
-      return;
-    }
-    if (seen.has(n)) return;
-    active.push(n);
-    for (const d of edges.filter((e) => e.provider === n)) visit(d.consumer);
-    active.pop();
-    seen.add(n);
+  const consumers = new Map<string, string[]>();
+  for (const edge of s.analysis?.dependencies ?? []) {
+    if (edge.review === "REJECTED") continue;
+    const list = consumers.get(edge.provider) ?? [];
+    list.push(edge.consumer);
+    consumers.set(edge.provider, list);
   }
-  for (const story of s.stories) visit(story.id);
+  const result: string[][] = [];
+  const covered = new Set<string>();
+  // One real closed path per uncovered participant. DFS back-edges alone miss
+  // participants when two cycles share an already-visited branch.
+  for (const { id } of s.stories) {
+    if (covered.has(id)) continue;
+    const queue = [id];
+    const parent = new Map<string, string>();
+    search: for (let i = 0; i < queue.length; i++) {
+      const here = queue[i];
+      for (const next of consumers.get(here) ?? []) {
+        if (next === id) {
+          const path = [here];
+          while (path.at(-1) !== id) path.push(parent.get(path.at(-1)!)!);
+          path.reverse().push(id);
+          result.push(path);
+          for (const story of path) covered.add(story);
+          break search;
+        }
+        if (!parent.has(next)) {
+          parent.set(next, here);
+          queue.push(next);
+        }
+      }
+    }
+  }
   return result;
 }
 export function latestApproved(
@@ -181,6 +196,16 @@ export function manifest(
   storyId: string,
   availableMocks: string[] = [],
 ) {
+  return storyManifest(s, storyId, availableMocks, sourceHash(s), new Set(cycles(s).flat()));
+}
+export function projectManifests(s: ProjectState, cyclePaths = cycles(s)) {
+  const currentSource = sourceHash(s);
+  const cycleStories = new Set(cyclePaths.flat());
+  return s.stories.map(story => storyManifest(s, story.id, [], currentSource, cycleStories));
+}
+function storyManifest(
+  s: ProjectState, storyId: string, availableMocks: string[], currentSource: string, cycleStories: Set<string>,
+) {
   const story = s.stories.find((t) => t.id === storyId);
   if (!story) fail("Story not found.", 404);
   const deps = (s.analysis?.dependencies || []).filter(
@@ -199,17 +224,17 @@ export function manifest(
     contracts = interfaceIds.map((key) => latestApproved(s, key));
   const blockers: string[] = [];
   const developmentBlockers: string[] = [];
-  if (!currentAnalysis(s)) blockers.push("Analyze the current sources.");
+  if (s.analysis?.sourceHash !== currentSource) blockers.push("Analyze the current sources.");
   for (const d of deps) {
     if (d.review !== "CONFIRMED") blockers.push(`Review dependency ${d.id}.`);
     if (d.type !== "API" && d.consumer === storyId)
       developmentBlockers.push(
-        `Confirm ${d.type.toLowerCase()} development input for ${d.id} outside this MVP.`,
+        `Confirm the ${d.type.toLowerCase()} input from ${d.provider} for ${d.id} with its provider.`,
       );
   }
   for (let i = 0; i < interfaceIds.length; i++) {
     const c = contracts[i];
-    if (!c || c.sourceHash !== sourceHash(s))
+    if (!c || c.sourceHash !== currentSource)
       blockers.push(`Approve ${interfaceIds[i]} against current sources.`);
   }
   for (const q of s.analysis?.decisions || [])
@@ -217,10 +242,10 @@ export function manifest(
       q.critical &&
       q.status === "OPEN" &&
       (q.storyIds.includes(storyId) ||
-        q.interfaceIds.some((x) => interfaceIds.includes(x)))
+        q.interfaceIds.some((x) => deps.some(d => d.interfaceId === x)))
     )
       blockers.push(`Resolve decision ${q.id}.`);
-  if (cycles(s).some((c) => c.includes(storyId)))
+  if (cycleStories.has(storyId))
     blockers.push("Review the dependency cycle.");
   const consumed = deps
     .filter((d) => d.consumer === storyId && d.type === "API")
@@ -232,7 +257,7 @@ export function manifest(
     });
   return {
     story,
-    sourceHash: sourceHash(s),
+    sourceHash: currentSource,
     provided: interfaceIds.filter((key) =>
       deps.some((d) => d.interfaceId === key && d.provider === storyId),
     ),
@@ -258,19 +283,27 @@ export function manifest(
 }
 export class SpecMesh {
   store: FileStore;
+  expectedRevision?: number;
   constructor(root: string) {
     this.store = new FileStore(root);
   }
   read() {
-    return this.store.read();
+    const state = this.store.read();
+    if (this.expectedRevision !== undefined && state.revision !== this.expectedRevision)
+      fail("Project changed. Refresh and review the latest version before saving.", 409);
+    return state;
   }
-  import(files: { path: string; content: string }[], actor: string) {
+  import(files: { path: string; content: string }[], actor: string, guard?: (next: ProjectState) => void) {
     const s = this.read();
+    const next = importDocuments(s, files);
     return this.store.save(
-      importDocuments(s, files),
+      next,
       s.revision,
       actor,
       "import-sources",
+      "",
+      undefined,
+      guard && (() => guard(next)),
     );
   }
   analyze(
@@ -476,8 +509,8 @@ export class SpecMesh {
       if ((await validateDocument(c.document)).errors.length)
         errors.push(`Invalid approved contract: ${c.id}`);
     }
-    for (const t of s.stories)
-      errors.push(...manifest(s, t.id).blockers.map((b) => `${t.id}: ${b}`));
+    for (const item of projectManifests(s))
+      errors.push(...item.blockers.map((b) => `${item.story.id}: ${b}`));
     for (const c of s.contracts.filter((c) => c.status === "VALIDATED")) {
       const prior = latestApproved(s, c.id);
       if (

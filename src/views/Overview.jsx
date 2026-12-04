@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowUpRight, ArrowDownRight, ChevronRight } from "lucide-react";
-import { Card, CardHeader, Button } from "../components/ui.jsx";
+import { Card, CardHeader } from "../components/ui.jsx";
 import {
   TokenAreaChart,
   ModelPieChart,

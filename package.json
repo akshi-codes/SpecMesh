@@ -5,12 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "node server/index.js",
+    "dev:lan": "node server/index.js --lan",
     "dev:api": "node server/index.js",
-    "build": "vite build",
+    "build": "vite build && vite build --ssr scripts/personal-usage.mjs --outDir dist/downloads",
+    "usage:personal": "node scripts/personal-usage.mjs",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node scripts/run-tests.js && node --test scripts/specmesh.test.ts scripts/specmesh-edge.test.ts scripts/specmesh-cli-review.test.ts",
+    "test": "node scripts/run-tests.js && npm run test:specmesh",
     "specmesh": "node scripts/specmesh.ts",
-    "test:specmesh": "node --test scripts/specmesh.test.ts scripts/specmesh-edge.test.ts scripts/specmesh-cli-review.test.ts",
+    "test:specmesh": "node --test scripts/specmesh.test.ts scripts/specmesh-edge.test.ts scripts/specmesh-cli-review.test.ts scripts/specmesh-planning.test.ts scripts/specmesh-delivery.test.ts",
     "typecheck": "tsc --noEmit -p packages/specmesh/tsconfig.json",
     "demo": "node scripts/specmesh.ts demo --root data/specmesh-demo"
   },

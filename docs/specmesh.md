@@ -2,6 +2,8 @@
 
 SpecMesh coordinates requirements and shared interfaces inside the existing team app. It does not replace your delivery methodology or implement user stories. Teams and sign-in remain in Companion; the new TypeScript core is shared by the dashboard API and a local CLI.
 
+For the daily plan, story-specific AI handoff and delivery review, see the [parallel delivery workflow](parallel-delivery.md).
+
 ## Start
 
 Use Node.js 24 or later (Node 24 LTS is the baseline).

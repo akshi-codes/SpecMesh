@@ -6,12 +6,16 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { promisify } from "node:util";
-import { allRows, getDb, oneRow } from "./db.js";
+import { getDb, oneRow } from "./db.js";
 const derive = promisify(scrypt);
 export const hashToken = (s) => createHash("sha256").update(s).digest("hex");
 export const reject = (message, statusCode = 400) => {
   throw Object.assign(new Error(message), { statusCode });
 };
+export function requireUser(request) {
+  if (!request.user) reject("Sign in to continue.", 401);
+  return request.user;
+}
 export function member(user, teamId, lead = false) {
   const m = oneRow(
     "SELECT role FROM memberships WHERE team_id=? AND user_id=?",

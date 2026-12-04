@@ -51,6 +51,25 @@ async function fixture(t: test.TestContext, approve = false) {
   return { root, service, contextPath };
 }
 
+test("local plan and story handoff use the same approved pins without calling AI", async t => {
+  const { root } = await fixture(t, true);
+  const project = path.join(root, "original");
+  const plan = run(project, ["plan"]);
+  assert.equal(plan.status, 0, plan.output);
+  const stories = JSON.parse(plan.stdout).stories;
+  assert.equal(stories.length, 5);
+  assert.equal(stories.find((row: any) => row.storyId === "US-2").lane, "coordinate");
+  const output = path.join(root, "accounts.md");
+  const result = run(project, ["handoff", "US-2", "--output", output]);
+  assert.equal(result.status, 0, result.output);
+  const text = fs.readFileSync(output, "utf8");
+  assert.match(text, /BankAccountAPI@1\.0\.0/);
+  assert.match(text, /"openapi": "3\.1/);
+  assert.match(text, /outstanding inputs/);
+  assert.notEqual(run(project, ["handoff", "US-2", "--output", output]).status, 0);
+  assert.equal(fs.readFileSync(output, "utf8"), text);
+});
+
 test("source bundles preserve provider ownership, approvals and stale fingerprints", async (t) => {
   const { service } = await fixture(t, true);
   service.assign("US-2", "Assigned developer", "Accounts", "fixture");

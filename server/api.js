@@ -24,6 +24,7 @@ import {
 import { createBackup, restoreBackup } from "./storage.js";
 import { dayKey } from "./periods.js";
 import { registerWorkspaceApi } from "./workspace.js";
+import { registerTeamApi } from "./teams.js";
 import { registerSpecMeshApi } from "./specmesh.js";
 
 function bad(message) {
@@ -152,6 +153,7 @@ export function validatePreferences(body) {
 }
 export function registerApi(app) {
   registerWorkspaceApi(app);
+  registerTeamApi(app);
   registerSpecMeshApi(app);
   app.addHook("onSend", async (request, reply, payload) => {
     if (request.url.startsWith("/api/"))

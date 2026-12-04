@@ -8,6 +8,69 @@ import { hash, sourceHash } from "../packages/specmesh/src/model.ts";
 import type { ContractRecord } from "../packages/specmesh/src/model.ts";
 import { demoFiles, demoProposal, demoContract } from "../packages/specmesh/src/demo.ts";
 import { startMock } from "../packages/specmesh/src/mock.ts";
+import Fastify from "fastify";
+import { appConfig } from "../server/config.js";
+import { getDb, closeDbForTests } from "../server/db.js";
+import { registerSpecMeshApi } from "../server/specmesh.js";
+
+test("two leads cannot overwrite a review made after the revision they opened", async (t) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "specmesh-review-"));
+  const previous = appConfig.dbPath;
+  closeDbForTests();
+  appConfig.dbPath = path.join(folder, "test.sqlite");
+  const app = Fastify();
+  t.after(async () => {
+    await app.close();
+    closeDbForTests();
+    appConfig.dbPath = previous;
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+  const db = getDb();
+  db.prepare("INSERT INTO teams VALUES (?,?,?)").run("team", "Delivery", "now");
+  for (const id of ["first-lead", "second-lead", "member"]) {
+    db.prepare("INSERT INTO users VALUES (?,?,?,?,?,?)").run(id, id, id, "fixture", 0, "now");
+    db.prepare("INSERT INTO memberships VALUES (?,?,?)").run("team", id, id === "member" ? "member" : "lead");
+  }
+  app.decorateRequest("user", null);
+  app.addHook("onRequest", async (request) => {
+    if (request.headers["x-test-user"]) (request as any).user = { id: request.headers["x-test-user"] };
+  });
+  registerSpecMeshApi(app);
+  const base = "/api/workspace/specmesh";
+  const send = (method: "GET" | "POST" | "PUT", url: string, user: string, payload?: object, version?: string) =>
+    app.inject({ method, url, headers: { "x-test-user": user, ...(version === undefined ? {} : { "if-match": version }) }, payload });
+  const created = await send("POST", base, "first-lead", { name: "Parallel review", teamId: "team", demo: true });
+  assert.equal(created.statusCode, 200, created.body);
+  const project = base + "/" + created.json().key;
+  const original = (await send("GET", project, "second-lead")).json();
+  const revision = JSON.stringify(String(original.revision));
+  const saved = await send("PUT", project + "/stories/US-1", "first-lead", { assignee: "Riley", service: "Accounts" }, revision);
+  assert.equal(saved.statusCode, 200, saved.body);
+  for (const [method, suffix, payload] of [
+    ["PUT", "/stories/US-1", { assignee: "Morgan" }],
+    ["PUT", "/dependencies/DEP-1", { confirmed: true }],
+    ["PUT", "/decisions/example", { status: "RESOLVED", resolution: "Reviewed" }],
+    ["POST", "/import", { files: demoFiles }],
+    ["POST", "/proposals", { provider: "manual", sourceHash: original.sourceHash, proposal: demoProposal(original) }],
+    ["POST", "/contracts", {}],
+    ["POST", "/demo-contract", { interfaceId: "IdentityAPI" }],
+    ["POST", "/contracts/IdentityAPI/1.0.0/approve", { confirmed: true }],
+    ["POST", "/contracts/IdentityAPI/1.0.0/reject", {}],
+  ] as const) {
+    const stale = await send(method, project + suffix, "second-lead", payload, revision);
+    assert.equal(stale.statusCode, 409, suffix + ": " + stale.body);
+  }
+  const url = project + "/stories/US-1";
+  assert.equal((await send("PUT", url, "second-lead", {}, "invalid")).statusCode, 400);
+  assert.equal((await send("PUT", url, "member", {}, revision)).statusCode, 403);
+  assert.equal((await send("PUT", url, "", {}, revision)).statusCode, 401);
+  const latest = (await send("GET", project, "second-lead")).json();
+  assert.equal(latest.revision, original.revision + 1);
+  assert.equal(latest.stories.find((s: { id: string }) => s.id === "US-1").assignee, "Riley");
+  const retried = await send("PUT", url, "second-lead", { assignee: "Morgan" }, JSON.stringify(String(latest.revision)));
+  assert.equal(retried.statusCode, 200, retried.body);
+  assert.equal((await send("PUT", url, "second-lead", { assignee: "Riley" })).statusCode, 200);
+});
 
 function fixture(t: any) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "specmesh-edge-"));

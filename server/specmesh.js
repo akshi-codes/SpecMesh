@@ -1,12 +1,16 @@
-import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
 import { appConfig } from "./config.js";
 import { member } from "./auth.js";
+import { deliveryPlan } from "../packages/specmesh/src/planning.ts";
+import { createProjectDiscovery } from "./specmesh-discovery.js";
+import { executionView, recordExecution, retainDeliveryStories } from "./story-delivery.js";
+import { storyHandoff } from "../packages/specmesh/src/handoff.ts";
 import {
   SpecMesh,
   manifest,
+  projectManifests,
   impact,
   cycles,
   currentAnalysis,
@@ -48,14 +52,28 @@ function registerRoutes(app) {
     if (state.project.teamId) member(r.user, state.project.teamId, lead);
     else if (state.project.ownerId !== r.user.id)
       fail("Project not found.", 404);
+    const reviewed = r.headers["if-match"];
+    if (lead && reviewed !== undefined) {
+      const match = typeof reviewed === "string" && /^"(0|[1-9]\d*)"$/.exec(reviewed);
+      if (!match || !Number.isSafeInteger(Number(match[1])))
+        fail("If-Match must be a quoted project revision.");
+      service.expectedRevision = Number(match[1]);
+      if (state.revision !== service.expectedRevision)
+        fail("Project changed. Refresh and review the latest version before saving.", 409);
+    }
     return { service, state };
   }
-  const view = (s) => ({
+  const view = (service, s) => {
+    const cyclePaths = cycles(s);
+    const readiness = projectManifests(s, cyclePaths);
+    return {
     ...s,
     sourceHash: sourceHash(s),
     analysisCurrent: currentAnalysis(s),
-    cycles: cycles(s),
-    readiness: s.stories.map((t) => manifest(s, t.id)),
+    cycles: cyclePaths,
+    readiness,
+    deliveryPlan: deliveryPlan(s, readiness),
+    ...executionView(service, s, readiness),
     impacts: [
       ...new Set(
         s.analysis?.dependencies.map((d) => d.interfaceId).filter(Boolean) ||
@@ -72,21 +90,12 @@ function registerRoutes(app) {
           result: prior ? compareContracts(prior.document, c.document) : null,
         };
       }),
-  });
+    };
+  };
+  const listProjects = createProjectDiscovery();
   app.get("/api/workspace/specmesh", async (r) => {
     if (!r.user) fail("Sign in.", 401);
-    if (!fs.existsSync(base())) return [];
-    const projects = [];
-    for (const key of fs.readdirSync(base())) {
-      if (!/^[a-f0-9-]{36}$/.test(key)) continue;
-      const s = new SpecMesh(root(key)).read();
-      try {
-        if (s.project.teamId) member(r.user, s.project.teamId);
-        else if (s.project.ownerId !== r.user.id) continue;
-        projects.push({ ...s.project, key, stories: s.stories.length });
-      } catch {}
-    }
-    return projects;
+    return listProjects(base(), r.user.id, app.log);
   });
   app.post("/api/workspace/specmesh", async (r) => {
     if (!r.user) fail("Sign in.", 401);
@@ -109,10 +118,29 @@ function registerRoutes(app) {
     }
     return { key };
   });
-  app.get("/api/workspace/specmesh/:id", async (r) => view(context(r).state));
+  app.get("/api/workspace/specmesh/:id", async (r) => {
+    const { service, state } = context(r);
+    return view(service, state);
+  });
+  function storyContext(r) {
+    const { service, state } = context(r);
+    const m = manifest(state, r.params.key);
+    const planRow = deliveryPlan(state, [m]).stories[0];
+    return { service, state, m, planRow };
+  }
+  app.get("/api/workspace/specmesh/:id/stories/:key/handoff", async r => {
+    const { service, state, m, planRow } = storyContext(r);
+    return storyHandoff(service, state, m, planRow);
+  });
+  app.put("/api/workspace/specmesh/:id/stories/:key/execution", async r => {
+    const ctx = storyContext(r);
+    const lead = ctx.state.project.teamId ? member(r.user, ctx.state.project.teamId).role === "lead" : true;
+    recordExecution({ ...ctx, user: r.user, lead, body: r.body });
+    return view(ctx.service, ctx.state);
+  });
   app.post("/api/workspace/specmesh/:id/import", async (r) => {
     const { service } = context(r, true);
-    return view(service.import(r.body?.files, r.user.id));
+    return view(service, service.import(r.body?.files, r.user.id, next => retainDeliveryStories(service, next)));
   });
   app.get("/api/workspace/specmesh/:id/context", async (r) =>
     bundle(context(r).state),
@@ -121,7 +149,7 @@ function registerRoutes(app) {
     const { service } = context(r, true);
     if (!["codex", "manual"].includes(r.body?.provider))
       fail("Choose codex or manual proposal provenance.");
-    return view(
+    return view(service,
       service.analyze(
         r.body.proposal,
         r.body.provider,
@@ -134,13 +162,13 @@ function registerRoutes(app) {
     const { service } = context(r, true);
     if (typeof r.body?.confirmed !== "boolean")
       fail("Choose confirm or reject.");
-    return view(
+    return view(service,
       service.reviewDependency(r.params.key, r.body.confirmed, r.user.id),
     );
   });
   app.put("/api/workspace/specmesh/:id/decisions/:key", async (r) => {
     const { service } = context(r, true);
-    return view(
+    return view(service,
       service.decide(
         r.params.key,
         r.body?.status,
@@ -151,7 +179,7 @@ function registerRoutes(app) {
   });
   app.put("/api/workspace/specmesh/:id/stories/:key", async (r) => {
     const { service } = context(r, true);
-    return view(
+    return view(service,
       service.assign(
         r.params.key,
         r.body?.assignee || "",
@@ -162,7 +190,7 @@ function registerRoutes(app) {
   });
   app.post("/api/workspace/specmesh/:id/contracts", async (r) => {
     const { service } = context(r, true);
-    return view(await service.draft(r.body, r.user.id));
+    return view(service, await service.draft(r.body, r.user.id));
   });
   app.post("/api/workspace/specmesh/:id/demo-contract", async (r) => {
     const { service, state } = context(r, true);
@@ -174,7 +202,7 @@ function registerRoutes(app) {
       TransferAPI: "US-3",
     };
     if (!providers[key]) fail("Select a sample API.");
-    return view(
+    return view(service,
       await service.draft(
         {
           id: key,
@@ -193,7 +221,7 @@ function registerRoutes(app) {
       const { service } = context(r, true);
       if (r.body?.confirmed !== true)
         fail("Inspect and explicitly confirm this contract.");
-      return view(
+      return view(service,
         await service.approve(
           r.params.key,
           r.params.version,
@@ -206,14 +234,10 @@ function registerRoutes(app) {
   );
   app.post(
     "/api/workspace/specmesh/:id/contracts/:key/:version/reject",
-    async (r) =>
-      view(
-        context(r, true).service.reject(
-          r.params.key,
-          r.params.version,
-          r.user.id,
-        ),
-      ),
+    async (r) => {
+      const { service } = context(r, true);
+      return view(service, service.reject(r.params.key, r.params.version, r.user.id));
+    },
   );
   app.get("/api/workspace/specmesh/:id/manifest/:key", async (r) =>
     manifest(context(r).state, r.params.key),

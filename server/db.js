@@ -204,6 +204,8 @@ function migrate(database) {
     ensureColumn(database, table, "owner_id", "TEXT NOT NULL DEFAULT ''");
     ensureColumn(database, table, "team_id", "TEXT NOT NULL DEFAULT ''");
   }
+  ensureColumn(database, "work_tasks", "assignee_id", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(database, "work_tasks", "brief", "TEXT NOT NULL DEFAULT ''");
 }
 
 function ensureColumn(database, tableName, columnName, definition) {

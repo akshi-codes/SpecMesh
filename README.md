@@ -2,6 +2,8 @@
 
 SpecMesh is a local-first workspace for coordinating software requirements and shared API contracts. The Codex Companion dashboard also includes team tasks, playbooks, weekly reviews, and local usage reporting.
 
+See the [feature guide](docs/feature-guide.md) for what each feature does and how a development team can use it.
+
 ## Quick start
 
 Install Node.js 24 or later and npm. From the repository root, run:
@@ -23,10 +25,14 @@ Use `npm` in place of `npm.cmd` on macOS or Linux. Open [SpecMesh locally](http:
 
 Use `npm run demo` for the CLI walkthrough. See the [SpecMesh workflow and CLI guide](docs/specmesh.md) for contract review, compatibility checks, local mocks, and recovery.
 
+### Run two stories in parallel
+
+Open **SpecMesh → Parallel work**. A lead reviews the dependencies and approves the shared API definition. The provider developer starts their story; the consumer developer prepares a local mock of the same version. Each opens their story, previews the AI handoff, and uses it in their own coding session. The board shows who claimed each story, what is blocked and which submissions need a review. See the [team pilot walkthrough](docs/parallel-delivery.md) for the full flow.
+
 ## Shared workspace
 
 - Create teams and single-use invitations (valid for seven days); manage member/lead roles.
-- Keep tasks private or share them with a team. Leads can update shared outcomes and blockers; private tasks remain private.
+- From **Team**, choose **New team task**, name the work, and select an assignee. The teammate can find it under **Tasks → Assigned to me**, record a blocker, or mark it completed and add a lesson. The creator and team leads can reassign shared tasks. Private tasks stay with their creator.
 - Link local Codex threads to tasks, record outcomes, rework, lessons and issue/PR references. A thread can belong to one task.
 - Compare tasks side by side; save reusable playbooks with evidence; record weekly review notes.
 - Preview selected review packs before downloading or importing. Reimporting the same contributor/source/task updates its snapshot. No employee productivity score is calculated.
@@ -35,9 +41,21 @@ Use `npm run demo` for the CLI walkthrough. See the [SpecMesh workflow and CLI g
 
 Open the app on the server machine and create the installation-owner account before enabling remote access. Usernames are unique and passwords require at least 12 characters. Additional accounts require a team invitation; existing users can join another team using a code. Share the code yourself. Sessions expire after seven days.
 
-The server defaults to loopback. To allow access on your internal network, set `TOKEN_MONITOR_HOST=0.0.0.0` and `TOKEN_MONITOR_PUBLIC_ORIGIN` to the exact browser origin (scheme, host, port), then start the server. All members use that same app and database. For authenticated access across a network, terminate HTTPS at your company proxy and set `TOKEN_MONITOR_SECURE_COOKIE=true`. No deployment or firewall changes are performed by this repository. Password recovery, SSO and account removal are not implemented yet.
+#### Connect over the same Wi-Fi
 
-Only the installation owner can access local ingestion, raw usage reports and data settings. The shared server cannot read other developers’ laptop sessions. Teammates can create tasks directly and contribute selected aggregate evidence using review packs. Team totals include only shared tasks and supplied evidence, not complete company usage.
+1. On the host computer, complete the quick start above. Sign in as the owner, create a team, and choose **Create invitation** once per colleague.
+2. Stop the local server with Ctrl+C. From the same checkout, run `npm.cmd run dev:lan`. Keep the same `TOKEN_MONITOR_DB` setting if you configured one. The command binds to the selected network interface and prints the **Team workspace** URL. If it asks you to choose an interface, run `npm.cmd run dev:lan -- <Wi-Fi IPv4 address>`.
+3. On each teammate's device, join the same network, open the printed URL, select **Have an invitation? Create an account**, and enter the code. Existing accounts can sign in directly. Keep the host awake and the server running.
+
+Everyone uses the host's SQLite database for accounts and team workspace data. SpecMesh project files are also stored on the host, beside the database. Teammates only need a browser.
+
+The direct Wi-Fi URL uses HTTP, so passwords and session cookies travel unencrypted. Use it on a trusted network. For company use, serve HTTPS through your proxy and set `TOKEN_MONITOR_PUBLIC_ORIGIN` to its exact browser origin and `TOKEN_MONITOR_SECURE_COOKIE=true`. If another device cannot connect, check that the network allows devices to reach each other and the host firewall allows inbound TCP on the app port (default 4319) from the local subnet.
+
+The installation owner’s **Usage** tab shows the host’s reports. For other members, **Usage → Set up this laptop** offers a standalone personal monitor. On the computer running Codex, download the file and run `node personal-usage.mjs` from the download folder (Node.js 24 or newer). If you already have this checkout, `npm run usage:personal` starts the same monitor. Open the private setup link printed in the terminal once, then use **Open my personal dashboard** in that browser.
+
+Keep the process running while using Codex. It scans at startup and once a minute, catches up after a restart, and shows the last 30 days in local time. It uses `CODEX_HOME` or the user's default Codex folder. The personal database and browser key stay in the OS user's application data folder under `codex-personal-usage`. The dashboard listens only on this laptop. It sends no metrics to the team server. Shared tasks still show outcomes, assignments and blockers; only their creator can see attached usage in the workspace.
+
+For automatic startup on Windows, keep the downloaded file in a permanent folder. Press Win+R, open `shell:startup`, and create a shortcut targeting `"C:\Program Files\nodejs\node.exe" "C:\path\to\personal-usage.mjs"` (use the actual paths on your laptop). The monitor will start when you sign in to Windows. Use a separate OS and browser profile per person on a shared computer.
 
 ### Collecting a review pack on another laptop
 
@@ -51,7 +69,7 @@ Optional `--threads id1,id2` restricts sessions; `--timezone Asia/Calcutta` defi
 
 Usage evidence is marked partial or unavailable. Tool-event coverage depends on the source; outcomes and rework are developer-recorded. Imported snapshots cover the selected period at export time. Weekly review uses task update time, not a fabricated activity timeline.
 
-Full v3 backups include accounts and password hashes, memberships, tasks, playbooks and usage; keep them private. They are recovery files, not team-sharing packs. Restoring a v3 backup signs everyone out. Legacy v2 restoration is rejected while task records exist.
+Host backups include accounts and password hashes, memberships, tasks, playbooks and the installation owner’s usage. They omit other members’ imported usage snapshots. During a restore from a new backup, existing private snapshots are retained for matching members and tasks on that host. Members can export their own review packs for recovery on another host. Restoring a v3 backup signs everyone out. Legacy v2 restoration is rejected while task records exist.
 
 ## Usage features
 

@@ -12,12 +12,10 @@ import {
   MotionConfig,
   useReducedMotion,
 } from "motion/react";
-import { UsageShell as AppShell } from "./layout/UsageShell.jsx";
+import { UsageShell } from "./layout/UsageShell.jsx";
 import { Button, EmptyState } from "./components/ui.jsx";
 import { ToastViewport } from "./components/ToastViewport.jsx";
-import { useStoredState } from "./hooks/useStoredState.js";
 import { api } from "./lib/api.js";
-import { applyTheme } from "./lib/theme.js";
 const Overview = lazy(() =>
   import("./views/Overview.jsx").then((m) => ({ default: m.Overview })),
 );
@@ -57,16 +55,13 @@ function readRoute() {
     threadId: p.get("thread") || "",
   };
 }
-export default function App() {
+export default function UsageWorkspace() {
   const [route, setRoute] = useState(readRoute),
     [data, setData] = useState(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [ingesting, setIngesting] = useState(false),
-    [toasts, setToasts] = useState([]),
-    [mobileOpen, setMobileOpen] = useState(false);
-  const [theme, setTheme] = useStoredState("token-monitor-theme", "light"),
-    [collapsed, setCollapsed] = useStoredState("token-monitor-sidebar", false);
+    [toasts, setToasts] = useState([]);
   const controller = useRef(),
     timers = useRef(new Set()),
     reduce = useReducedMotion();
@@ -95,7 +90,6 @@ export default function App() {
     window.addEventListener("popstate", fn);
     return () => window.removeEventListener("popstate", fn);
   }, []);
-  useEffect(() => applyTheme(theme), [theme]);
   useEffect(() => {
     // Warm small route chunks after initial rendering, before the first tab click.
     const timer = setTimeout(() => {
@@ -263,29 +257,20 @@ export default function App() {
   };
   return (
     <MotionConfig reducedMotion="user">
-      <AppShell
+      <UsageShell
         active={active}
         setActive={(id) => navigate({ active: id })}
-        range={query.range}
-        setRange={(range) => navigate({ query: { range } })}
         query={query}
         queryString={queryString}
         onFilter={(patch) => navigate({ query: patch })}
         toast={toast}
         settings={data?.settings}
         onLive={(live) => mutate("/api/settings", { live }).catch(() => {})}
-        theme={theme}
-        setTheme={setTheme}
-        sidebarCollapsed={collapsed}
-        setSidebarCollapsed={setCollapsed}
-        mobileOpen={mobileOpen}
-        setMobileOpen={setMobileOpen}
         ingest={
           ingesting
             ? { ...data?.ingest, current: { status: "running" } }
             : data?.ingest
         }
-        loading={busy}
         onIngest={() => sync()}
         notifications={notifications}
         onDismissAlert={(id) =>
@@ -388,7 +373,7 @@ export default function App() {
             </Suspense>
           </>
         )}
-      </AppShell>
+      </UsageShell>
       <Suspense fallback={null}>
         <AnimatePresence>
           {threadId && (

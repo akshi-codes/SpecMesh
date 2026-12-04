@@ -32,9 +32,12 @@ export function createBackup() {
     return {
       format: "token-monitor",
       version: 3,
+      omitsMemberUsage: true,
       createdAt: new Date().toISOString(),
       tables: Object.fromEntries(
-        tables.map((t) => [t, allRows(`SELECT * FROM ${t}`)]),
+        tables.map((t) => [t, t === "task_metrics"
+          ? allRows("SELECT m.* FROM task_metrics m JOIN work_tasks w ON w.id=m.task_id JOIN users u ON u.id=w.owner_id WHERE u.collector=1")
+          : allRows(`SELECT * FROM ${t}`)]),
       ),
     };
   } finally {
@@ -72,6 +75,11 @@ export function restoreBackup(body, validatePreferences) {
       columns = allRows(`PRAGMA table_info(${table})`);
     if (!Array.isArray(rows) || rows.length > 500000) fail();
     for (const row of rows) {
+      // Earlier v3 exports predate task handoffs.
+      if (table === "work_tasks" && row && typeof row === "object") {
+        if (!Object.hasOwn(row, "assignee_id")) row.assignee_id = "";
+        if (!Object.hasOwn(row, "brief")) row.brief = "";
+      }
       if (
         !row ||
         Object.keys(row).sort().join(",") !==
@@ -158,6 +166,11 @@ export function restoreBackup(body, validatePreferences) {
         )
           fail();
       }
+      for (const task of tasks.values()) {
+        if (task.assignee_id && !body.tables.memberships.some(
+          (m) => m.team_id === task.team_id && m.user_id === task.assignee_id,
+        )) fail();
+      }
       for (const row of body.tables.workflows) {
         const ids = JSON.parse(row.task_ids);
         if (!Array.isArray(ids) || ids.some((id) => !tasks.has(id))) fail();
@@ -199,6 +212,11 @@ export function restoreBackup(body, validatePreferences) {
   }
   db.exec("BEGIN IMMEDIATE");
   try {
+    const preservePrivate = body.version === 3 && body.omitsMemberUsage === true;
+    if (preservePrivate) {
+      db.exec(`CREATE TEMP TABLE preserved_usage AS SELECT m.*, w.owner_id FROM task_metrics m
+        JOIN work_tasks w ON w.id=m.task_id JOIN users u ON u.id=w.owner_id WHERE u.collector=0`);
+    }
     if (body.version === 3) db.exec("DELETE FROM sessions");
     for (const t of [...restoring].reverse()) db.exec(`DELETE FROM ${t}`);
     for (const t of restoring) {
@@ -207,6 +225,13 @@ export function restoreBackup(body, validatePreferences) {
         `INSERT INTO ${t} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
       );
       for (const r of body.tables[t]) stmt.run(...columns.map((c) => r[c]));
+    }
+    if (preservePrivate) {
+      db.exec(`INSERT OR IGNORE INTO task_metrics SELECT p.task_id,p.snapshot FROM preserved_usage p
+        JOIN work_tasks w ON w.id=p.task_id AND w.owner_id=p.owner_id
+        JOIN users u ON u.id=w.owner_id AND u.collector=0
+        WHERE NOT EXISTS (SELECT 1 FROM task_threads l WHERE l.task_id=w.id);
+        DROP TABLE temp.preserved_usage`);
     }
     db.exec("COMMIT");
     return { restored: true, turns: body.tables.turns.length };
