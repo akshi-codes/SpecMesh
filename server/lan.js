@@ -2,7 +2,8 @@ import { networkInterfaces } from "node:os";
 
 export function lanAddress(requested) {
   const addresses = Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
-    entries.filter((entry) => entry.family === "IPv4" && !entry.internal)
+    (entries || [])
+      .filter((entry) => entry.family === "IPv4" && !entry.internal)
       .map(({ address }) => ({ name, address })),
   );
   if (requested && addresses.some(({ address }) => address === requested))

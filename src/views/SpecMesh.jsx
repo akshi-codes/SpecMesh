@@ -162,6 +162,7 @@ export default function SpecMesh({ user, teams }) {
     return value;
   }
   function openDetail(kind, value) {
+    if (!value) return;
     setError("");
     setNotice("");
     setSelected({ kind, value, revision: state.revision });
@@ -813,9 +814,9 @@ export default function SpecMesh({ user, teams }) {
               () =>
                 change(
                   "/contracts/" +
-                    selected.value.id +
+                    encodeURIComponent(selected.value.id) +
                     "/" +
-                    selected.value.version +
+                    encodeURIComponent(selected.value.version) +
                     "/" +
                     action,
                   b, "POST", selected.revision,

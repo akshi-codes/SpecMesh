@@ -205,16 +205,28 @@ export function registerAuth(app) {
       [hashToken(String(r.body?.invite || "")), new Date().toISOString()],
     );
     if (!inv) reject("Invitation is invalid or expired.");
+    if (
+      oneRow("SELECT 1 FROM memberships WHERE team_id=? AND user_id=?", [
+        inv.team_id,
+        r.user.id,
+      ])
+    )
+      reject("You are already a member of this team.", 409);
     const db = getDb();
-    db.exec("BEGIN");
+    db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("INSERT OR IGNORE INTO memberships VALUES (?,?,?)").run(
+      if (
+        db
+          .prepare(
+            "UPDATE invitations SET used=1 WHERE token_hash=? AND used=0",
+          )
+          .run(inv.token_hash).changes !== 1
+      )
+        reject("Invitation already used.", 409);
+      db.prepare("INSERT INTO memberships VALUES (?,?,?)").run(
         inv.team_id,
         r.user.id,
         "member",
-      );
-      db.prepare("UPDATE invitations SET used=1 WHERE token_hash=?").run(
-        inv.token_hash,
       );
       db.exec("COMMIT");
     } catch (e) {

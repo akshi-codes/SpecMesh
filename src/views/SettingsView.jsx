@@ -124,7 +124,11 @@ export function SettingsView({
                   syncSeconds: Number(interval),
                   thresholds: [
                     ...new Set(
-                      thresholds.split(",").map((s) => Number(s.trim())),
+                      thresholds
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                        .map(Number),
                     ),
                   ],
                 }),
