@@ -461,9 +461,11 @@ export function TeamPanel({ teams, tasks, user, mutate, notify, onOpen, onCreate
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            const name = new FormData(e.currentTarget).get("name");
+            const form = e.currentTarget;
+            const name = new FormData(form).get("name");
             void run(async () => {
               const r = await mutate("/api/workspace/teams", { name });
+              form.reset();
               setSelected(r.id);
               setInvite("");
               notify("Team created. You are the team lead.");
@@ -486,9 +488,11 @@ export function TeamPanel({ teams, tasks, user, mutate, notify, onOpen, onCreate
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            const invite = new FormData(e.currentTarget).get("invite");
+            const form = e.currentTarget;
+            const invite = new FormData(form).get("invite");
             void run(async () => {
               await mutate("/api/auth/join", { invite });
+              form.reset();
               notify("You joined the team.");
             });
           }}

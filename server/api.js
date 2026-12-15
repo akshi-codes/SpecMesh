@@ -223,10 +223,12 @@ export function registerApi(app) {
     )
       bad("Project not found.");
     const normalized = Object.entries(limits).map(([p, v]) => {
+      const validType =
+        v == null || typeof v === "number" || typeof v === "string";
       const n = v === "" || v == null ? 0 : Number(v);
       if (
         !["weekly", "monthly"].includes(p) ||
-        typeof v === "boolean" ||
+        !validType ||
         !Number.isSafeInteger(n) ||
         n < 0
       )

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { CheckCircle2, Save } from "lucide-react";
 import { Button, Card, CardHeader } from "../components/ui.jsx";
 export function BudgetEditor({ budgets, projects, onSaveBudget }) {
@@ -175,6 +175,7 @@ function BudgetForm({
 }
 
 function BudgetInput({ label, value, onChange }) {
+  const inputId = useId();
   const numericValue = Math.max(0, Number(value) || 0);
   const sliderValue =
     numericValue <= 0
@@ -201,7 +202,7 @@ function BudgetInput({ label, value, onChange }) {
       <div className="flex items-center justify-between gap-3">
         <label
           className="text-xs font-bold uppercase text-mutedForeground"
-          htmlFor={`budget-${label}`}
+          htmlFor={inputId}
         >
           {label}
         </label>
@@ -210,7 +211,7 @@ function BudgetInput({ label, value, onChange }) {
         </span>
       </div>
       <input
-        id={`budget-${label}`}
+        id={inputId}
         inputMode="numeric"
         value={numericValue ? numericValue.toLocaleString("en-US") : ""}
         onChange={(event) => onChange(event.target.value.replace(/\D/g, ""))}
