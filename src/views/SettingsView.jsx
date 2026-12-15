@@ -275,7 +275,7 @@ export function SettingsView({
               max={36500}
               value={retention}
               onChange={(e) => {
-                setRetention(Number(e.target.value));
+                setRetention(e.target.value);
                 setConfirmRetention(false);
               }}
             />
@@ -289,13 +289,13 @@ export function SettingsView({
             Apply this policy and remove older imported usage from the monitor.
           </label>
           <Button
-            disabled={!!busy || !confirmRetention}
+            disabled={!!busy || !confirmRetention || retention === ""}
             variant="secondary"
             onClick={() =>
               action("retention", async () => {
                 const result = await onMutate(
                   "/api/retention",
-                  { days: retention, confirm: true },
+                  { days: Number(retention), confirm: true },
                   "POST",
                 );
                 setConfirmRetention(false);
@@ -317,7 +317,15 @@ export function SettingsView({
           onSubmit={(e) => {
             e.preventDefault();
             void action("rates", () =>
-              saveSettings({ costsEnabled: costs, rates }),
+              saveSettings({
+                costsEnabled: costs,
+                rates: rates.map((r) => ({
+                  ...r,
+                  input: r.input === "" ? NaN : Number(r.input),
+                  cached: r.cached === "" ? NaN : Number(r.cached),
+                  output: r.output === "" ? NaN : Number(r.output),
+                })),
+              }),
             );
           }}
         >
@@ -361,11 +369,7 @@ export function SettingsView({
                             n === i
                               ? {
                                   ...r,
-                                  [key]: ["model", "effectiveDate"].includes(
-                                    key,
-                                  )
-                                    ? e.target.value
-                                    : Number(e.target.value),
+                                  [key]: e.target.value,
                                 }
                               : r,
                           ),
